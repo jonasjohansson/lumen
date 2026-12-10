@@ -1,5 +1,6 @@
-// Lumen Studio: one image, two text blocks, every social media format.
+// Lumen Studio: one image or video, two text blocks, every social media format.
 // All layout is in each format's own pixel space; previews are the same drawing scaled down.
+// A video exports as one MP4 per format, re-encoded frame by frame in the browser (WebCodecs).
 
 // Sizes current as of October 2026. Instagram's profile grid is 3:4 since 2025, so 1080×1440
 // shows uncropped in both feed and grid; 4:5 is still the most common feed size (Facebook too).
@@ -19,6 +20,9 @@ const EMPTY_BG = "#111111";
 const MAX_SOURCE = 6000;   // longest side kept for export (3× story is 3240×5760)
 const MAX_PREVIEW = 1600;  // longest side used for the live previews
 const STORE_KEY = "lumen-studio-v2";
+// Video export: Mediabunny reads the clip and writes H.264 MP4 through WebCodecs; loaded on first use.
+const MEDIABUNNY = "https://cdn.jsdelivr.net/npm/mediabunny@1.66.6/+esm";
+const MAX_VIDEO_RES = 2160;   // 3240 would make a 3240×5760 story, past what H.264 encoders accept
 
 const DEFAULTS = {
   top: "LUMEN\nPROJECT\n//",
@@ -32,6 +36,7 @@ const DEFAULTS = {
   contrast: 100,
   fileType: "jpeg",
   res: "1440",
+  sound: true,
   enabled: { post34: true, post45: true, square: false, story: true, event: false, link: false, wide: false },
 };
 
@@ -39,8 +44,13 @@ const $ = (id) => document.getElementById(id);
 const state = load();
 const views = {};          // per format: { fx, fy, zoom } — image point at frame centre, zoom ≥ 1
 const cards = {};          // per format: { el, frame, canvas, zoom }
-let image = null;          // { full, small, w, h, name }
+let image = null;          // image: { kind, full, small, w, h, name, srcW }; video: { kind, el, file, w, h, srcW, duration, name }
 let processed = { key: "", small: null };
+let thumbUrl = null;
+
+// Canvas filters draw brightness and contrast on video frames as they are painted; browsers without
+// them (Safari) get the same lookup table the photos use, applied to the finished frame.
+const CANVAS_FILTER = "filter" in document.createElement("canvas").getContext("2d");
 
 FORMATS.forEach((f) => (views[f.id] = { fx: 0.5, fy: 0.5, zoom: 1 }));
 
@@ -60,7 +70,21 @@ function save() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch {}
 }
 
-// ---------------------------------------------------------------- image
+// ---------------------------------------------------------------- image and video
+
+function isVideoFile(file) {
+  return file.type.startsWith("video/") || /\.(mov|mp4|m4v|webm)$/i.test(file.name);
+}
+
+function isMediaFile(file) {
+  return file.type.startsWith("image/") || isVideoFile(file);
+}
+
+function loadFile(file) {
+  if (!file) return;
+  if (isVideoFile(file)) return loadVideo(file);
+  return loadImage(file);
+}
 
 async function loadImage(file) {
   if (!file || !file.type.startsWith("image/")) return;
@@ -76,32 +100,108 @@ async function loadImage(file) {
   }
   const full = scaledCopy(img, MAX_SOURCE);
   const srcW = img.naturalWidth;
-  image = { full, small: scaledCopy(full, MAX_PREVIEW), w: full.width, h: full.height, name: file.name, srcW };
+  if (image?.kind === "video") stopVideo();
+  image = { kind: "image", full, small: scaledCopy(full, MAX_PREVIEW), w: full.width, h: full.height, name: file.name, srcW };
+  mediaLoaded(url);
+}
+
+// The clip plays muted and looped in the drop zone; the previews paint its current frame.
+async function loadVideo(file) {
+  const url = URL.createObjectURL(file);
+  const v = document.createElement("video");
+  v.className = "drop__thumb";
+  v.id = "thumbVideo";
+  v.muted = true;
+  v.loop = true;
+  v.playsInline = true;
+  v.preload = "auto";
+  const ready = new Promise((resolve, reject) => {
+    v.addEventListener("loadeddata", resolve, { once: true });
+    v.addEventListener("error", reject, { once: true });
+  });
+  v.src = url;
+  try {
+    await ready;
+  } catch {
+    URL.revokeObjectURL(url);
+    $("dropText").textContent = "Couldn't play that video here (try an MP4, or Chrome)";
+    return;
+  }
+  if (image?.kind === "video") stopVideo();
+  $("thumbVideo").replaceWith(v);
+  image = { kind: "video", el: v, file, w: v.videoWidth, h: v.videoHeight, srcW: v.videoWidth, duration: v.duration, name: file.name };
+  mediaLoaded(url);
+  v.play().catch(() => {});
+  watchVideo();
+}
+
+function stopVideo() {
+  const v = $("thumbVideo");
+  v.pause();
+  v.removeAttribute("src");
+  v.load();
+}
+
+function mediaLoaded(url) {
   processed = { key: "", small: null };
   FORMATS.forEach((f) => (views[f.id] = { fx: 0.5, fy: 0.5, zoom: 1 }));
   Object.values(cards).forEach((c) => (c.zoom.value = 100));
-  syncSizes();
-
-  $("thumb").src = url;
-  $("thumb").hidden = false;
+  if (thumbUrl && thumbUrl !== url) URL.revokeObjectURL(thumbUrl);
+  thumbUrl = url;
+  const video = image.kind === "video";
+  if (video) $("thumb").removeAttribute("src");
+  else $("thumb").src = url;
   $("drop").classList.add("has-image");
   document.body.classList.add("has-image");
-  $("dropText").textContent = "Replace image";
+  $("dropText").textContent = video ? "Replace video" : "Replace image";
   $("clearImage").hidden = false;
+  note("");
+  syncMode();
   render();
 }
 
 function clearImage() {
+  if (image?.kind === "video") stopVideo();
   image = null;
   processed = { key: "", small: null };
-  $("thumb").hidden = true;
+  if (thumbUrl) URL.revokeObjectURL(thumbUrl);
+  thumbUrl = null;
   $("thumb").removeAttribute("src");
   $("drop").classList.remove("has-image");
   document.body.classList.remove("has-image");
-  $("dropText").textContent = "Drop an image, click to choose, or paste";
+  $("dropText").textContent = "Drop an image or video, click to choose, or paste";
   $("clearImage").hidden = true;
   $("file").value = "";
+  note("");
+  syncMode();
   render();
+}
+
+// Repaint the previews whenever the playing clip shows a new frame.
+let watching = false;
+
+function watchVideo() {
+  if (watching) return;
+  watching = true;
+  let last = -1;
+  const step = () => {
+    if (image?.kind !== "video") {
+      watching = false;
+      return;
+    }
+    const t = image.el.currentTime;
+    if (t !== last) {
+      last = t;
+      render();
+    }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function note(text) {
+  $("note").textContent = text;
+  $("note").hidden = !text;
 }
 
 function scaledCopy(src, max) {
@@ -132,7 +232,12 @@ function applyFilters(src) {
   c.height = src.height;
   const ctx = c.getContext("2d", { willReadFrequently: true });
   ctx.drawImage(src, 0, 0);
-  const data = ctx.getImageData(0, 0, c.width, c.height);
+  applyLut(ctx, c.width, c.height);
+  return c;
+}
+
+function applyLut(ctx, w, h) {
+  const data = ctx.getImageData(0, 0, w, h);
   const px = data.data;
   const b = state.brightness / 100, k = state.contrast / 100;
   const lut = new Uint8ClampedArray(256);
@@ -143,10 +248,14 @@ function applyFilters(src) {
     px[i + 2] = lut[px[i + 2]];
   }
   ctx.putImageData(data, 0, 0);
-  return c;
+}
+
+function cssFilter() {
+  return `brightness(${state.brightness / 100}) contrast(${state.contrast / 100})`;
 }
 
 function previewSource() {
+  if (image.kind === "video") return image.el;
   const key = filterKey();
   if (processed.key !== key) processed = { key, small: applyFilters(image.small) };
   return processed.small;
@@ -187,11 +296,16 @@ function draw(ctx, fmt, source) {
   ctx.fillStyle = EMPTY_BG;
   ctx.fillRect(0, 0, fmt.w, fmt.h);
 
-  if (image) {
+  if (image && source) {
     const p = place(fmt, views[fmt.id]);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(source, p.x, p.y, p.dw, p.dh);
+    const grade = image.kind === "video" && !isNeutral();   // photos arrive already graded
+    if (grade && CANVAS_FILTER) ctx.filter = cssFilter();
+    if (typeof source.draw === "function") source.draw(ctx, p.x, p.y, p.dw, p.dh);   // a decoded export frame
+    else ctx.drawImage(source, p.x, p.y, p.dw, p.dh);
+    if (grade && CANVAS_FILTER) ctx.filter = "none";
+    else if (grade) applyLut(ctx, ctx.canvas.width, ctx.canvas.height);
   }
 
   const u = Math.min(fmt.w, fmt.h) / 1080;
@@ -301,10 +415,13 @@ function buildCards() {
       const btn = e.currentTarget;
       btn.disabled = true;
       try {
-        const blob = await exportBlob(fmt);
+        const blob = await exportBlob(fmt, (p) => (btn.textContent = `${Math.round(p * 100)} %`));
         downloadBlob(blob, fileName(fmt));
+      } catch (err) {
+        note(err.message);
       } finally {
         btn.disabled = false;
+        btn.textContent = "Download";
       }
     });
     attachGestures(fmt, card);
@@ -334,13 +451,38 @@ function syncCards() {
 }
 
 // Output size per card, flagged when the crop has fewer pixels than the export (upscaled = soft).
-function exportScale() {
-  return +state.res / 1080;
+function exportRes() {
+  return image?.kind === "video" ? Math.min(+state.res, MAX_VIDEO_RES) : +state.res;
 }
 
+function exportScale() {
+  return exportRes() / 1080;
+}
+
+// H.264 needs even dimensions (the Facebook event is 1005 high).
 function outSize(fmt) {
   const k = exportScale();
+  if (image?.kind === "video") return { w: 2 * Math.round((fmt.w * k) / 2), h: 2 * Math.round((fmt.h * k) / 2), k };
   return { w: Math.round(fmt.w * k), h: Math.round(fmt.h * k), k };
+}
+
+function clock(seconds) {
+  const s = Math.round(seconds || 0);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+// Image or video: file type, sound switch and the resolutions a video can take.
+function syncMode() {
+  const video = image?.kind === "video";
+  $("thumb").hidden = !image || video;
+  $("thumbVideo").hidden = !video;
+  $("soundRow").hidden = !video;
+  $("fileType").hidden = video;
+  $("videoType").hidden = !video;
+  $("clearImage").textContent = video ? "Remove video" : "Remove image";
+  $("res").querySelector('option[value="3240"]').disabled = video;
+  $("res").value = String(exportRes());
+  syncSizes();
 }
 
 function syncSizes() {
@@ -348,9 +490,10 @@ function syncSizes() {
   FORMATS.forEach((fmt) => {
     const o = outSize(fmt);
     let text = `${o.w}×${o.h}`;
+    if (image?.kind === "video") text += ` · MP4 ${clock(image.duration)}`;
     if (image) {
       const up = (coverScale(fmt) * views[fmt.id].zoom * k * image.w) / image.srcW;
-      if (up > 1.05) text += ` · image upscaled ${up.toFixed(1)}×`;
+      if (up > 1.05) text += ` · ${image.kind} upscaled ${up.toFixed(1)}×`;
     }
     cards[fmt.id].size.textContent = text;
   });
@@ -426,7 +569,8 @@ function attachGestures(fmt, card) {
 
 let fullProcessed = { key: "", canvas: null };
 
-async function exportBlob(fmt) {
+async function exportBlob(fmt, onProgress) {
+  if (image?.kind === "video") return exportVideo(fmt, onProgress);
   await loadFont();
   let source = null;
   if (image) {
@@ -447,6 +591,57 @@ async function exportBlob(fmt) {
   return new Promise((resolve) => c.toBlob(resolve, type, 0.95));
 }
 
+let mediabunny = null;
+
+// Decode the clip, paint every frame through draw() at the format's size, encode H.264 MP4.
+// The sound is copied when it is already AAC, re-encoded to AAC otherwise, or left out.
+async function exportVideo(fmt, onProgress) {
+  if (!("VideoEncoder" in window)) throw new Error("Video export needs a recent Chrome, Edge, Safari or Firefox.");
+  mediabunny ||= import(MEDIABUNNY).catch(() => {
+    mediabunny = null;
+    throw new Error("Couldn't load the video encoder. Check the connection and try again.");
+  });
+  const M = await mediabunny;
+  await loadFont();
+  const media = image;
+  const o = outSize(fmt);
+  const c = document.createElement("canvas");
+  c.width = o.w;
+  c.height = o.h;
+  const ctx = c.getContext("2d", { willReadFrequently: !CANVAS_FILTER });
+  const input = new M.Input({ formats: M.ALL_FORMATS, source: new M.BlobSource(media.file) });
+  const output = new M.Output({ format: new M.Mp4OutputFormat({ fastStart: "in-memory" }), target: new M.BufferTarget() });
+  const conversion = await M.Conversion.init({
+    input,
+    output,
+    video: {
+      codec: "avc",
+      quality: M.QUALITY_HIGH,
+      forceTranscode: true,
+      allowTransformationMetadata: false,   // frames arrive upright (phone clips), so the crop matches the preview
+      processedWidth: o.w,
+      processedHeight: o.h,
+      process: (sample) => {
+        if (image !== media) throw new Error("The video was replaced during the export.");
+        ctx.setTransform(o.w / fmt.w, 0, 0, o.h / fmt.h, 0, 0);
+        draw(ctx, fmt, sample);
+        return c;
+      },
+    },
+    audio: state.sound ? { codec: "aac" } : { discard: true },
+  });
+  const used = (type) => conversion.utilizedTracks.some((t) => t.type === type);
+  const lost = conversion.discardedTracks.filter((d) => d.reason !== "discarded_by_user");
+  if (!conversion.isValid || !used("video")) {
+    const why = lost.map((d) => `${d.track.type}: ${d.reason.replaceAll("_", " ")}`).join(", ");
+    throw new Error(`Couldn't convert this video here (${why || "no video track"}). Try Chrome, or an H.264 MP4.`);
+  }
+  if (!used("audio") && lost.some((d) => d.track.type === "audio")) note("The sound was left out: this browser can't encode it as AAC. Chrome can.");
+  conversion.onProgress = (p) => onProgress?.(p);
+  await conversion.execute();
+  return new Blob([output.target.buffer], { type: "video/mp4" });
+}
+
 function slug(text) {
   return text
     .normalize("NFD").replace(/[̀-ͯ]/g, "")
@@ -456,7 +651,7 @@ function slug(text) {
 
 function fileName(fmt) {
   const name = slug(state.bottom) || slug(state.top) || "lumen";
-  const ext = state.fileType === "png" ? "png" : "jpg";
+  const ext = image?.kind === "video" ? "mp4" : state.fileType === "png" ? "png" : "jpg";
   const o = outSize(fmt);
   return `${name}-${fmt.id}-${o.w}x${o.h}.${ext}`;
 }
@@ -477,15 +672,18 @@ async function exportAll() {
   if (!chosen.length) return;
   btn.disabled = true;
   btn.textContent = "Exporting…";
+  const progress = (i) => (p) => (btn.textContent = `Exporting ${i + 1}/${chosen.length} · ${Math.round(p * 100)} %`);
   try {
     if (window.JSZip && chosen.length > 1) {
       const zip = new JSZip();
-      for (const fmt of chosen) zip.file(fileName(fmt), await exportBlob(fmt));
+      for (const [i, fmt] of chosen.entries()) zip.file(fileName(fmt), await exportBlob(fmt, progress(i)));
       const name = slug(state.bottom) || slug(state.top) || "lumen";
       downloadBlob(await zip.generateAsync({ type: "blob" }), `${name}-social.zip`);
     } else {
-      for (const fmt of chosen) downloadBlob(await exportBlob(fmt), fileName(fmt));
+      for (const [i, fmt] of chosen.entries()) downloadBlob(await exportBlob(fmt, progress(i)), fileName(fmt));
     }
+  } catch (err) {
+    note(err.message);
   } finally {
     syncCards();
   }
@@ -504,6 +702,7 @@ function resetSettings() {
   Object.assign(state, structuredClone(DEFAULTS), { enabled });
   save();
   syncControls();
+  syncMode();
   syncCards();
   loadFont().then(render);
 }
@@ -551,6 +750,7 @@ function bindControls() {
     });
   };
   check("upper", "upper", syncCase);
+  check("sound", "sound");
 
   const select = (id, key, after) => {
     const el = $(id);
@@ -590,7 +790,7 @@ function bindControls() {
   $("color").addEventListener("input", (e) => setColor(e.target.value));
   syncControls();
 
-  $("file").addEventListener("change", (e) => loadImage(e.target.files[0]));
+  $("file").addEventListener("change", (e) => loadFile(e.target.files[0]));
   $("clearImage").addEventListener("click", clearImage);
   $("exportAll").addEventListener("click", exportAll);
   $("resetAll").addEventListener("click", resetSettings);
@@ -619,11 +819,11 @@ function bindControls() {
     depth = 0;
     document.body.classList.remove("is-dropping");
     overCard(null);
-    loadImage([...e.dataTransfer.files].find((f) => f.type.startsWith("image/")));
+    loadFile([...e.dataTransfer.files].find(isMediaFile));
   });
   window.addEventListener("paste", (e) => {
-    const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith("image/"));
-    if (file) loadImage(file);
+    const file = [...(e.clipboardData?.files || [])].find(isMediaFile);
+    if (file) loadFile(file);
   });
 }
 

@@ -1,10 +1,10 @@
 # Lumen Studio
 
-A small in-browser tool for making Lumen Project social media images, live at
+A small in-browser tool for making Lumen Project social media images and videos, live at
 **https://lumen.lumenproject.se**.
 
-Upload an artist photo, set the top-left (`LUMEN PROJECT //`) and bottom-left text
-(artist name, venue, date), then download every format at once. Everything runs in the
+Upload an artist photo or video clip, set the top-left (`LUMEN PROJECT //`) and bottom-left
+text (artist name, venue, date), then download every format at once. Everything runs in the
 browser: nothing is uploaded anywhere.
 
 - Formats (sizes as of October 2026): Instagram post 3:4 1080×1440 (matches the 3:4 profile
@@ -14,8 +14,16 @@ browser: nothing is uploaded anywhere.
 - Export resolution: 1080 (standard), 1440 (Instagram's maximum upload width, the default;
   also wider than an iPhone Pro Max screen), 2160 or 3240. A card says when the photo is
   smaller than the export and has to be upscaled.
-- Drop an image anywhere, including onto a preview; each format has its own crop: drag to
-  move, pinch or the zoom slider to zoom, double-click to reset.
+- Drop an image or a video anywhere, including onto a preview; each format has its own crop:
+  drag to move, pinch or the zoom slider to zoom, double-click to reset.
+- **Video** (MP4, MOV, WebM): the clip plays muted in the previews; Download makes one MP4 per
+  format (H.264, the clip's own frame rate and full length, zipped when there are several).
+  "Keep sound" (on by default) carries the clip's audio as AAC, copied when it already is AAC;
+  untick it for a silent MP4. Phone clips are turned upright. Exports go up to 2160 px wide
+  (3240 is for images only), with even dimensions, so the Facebook event is 1920×1006 at 1080.
+  The conversion uses [Mediabunny](https://mediabunny.dev) over WebCodecs, loaded from jsDelivr on
+  the first video export; it needs a current Chrome, Edge, Safari or Firefox. Brightness and
+  contrast apply to the video too.
 - Type is DIN 2014 (the lumenproject.se typeface, from the Adobe Fonts web project "lumen",
   kit `iat0htw`) at the size and margins measured from the
   Instagram posts; size, margin, weight and colour are adjustable.

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Lumen Studio</title>
-  <meta name="description" content="Make Lumen Project social media images: upload an artist photo, set the text, export every format.">
+  <meta name="description" content="Make Lumen Project social media images and videos: upload an artist photo or clip, set the text, export every format.">
   <meta name="robots" content="noindex">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="icon" href="favicon.png" type="image/png">
@@ -22,13 +22,16 @@
     </header>
 
     <section class="group">
-      <h2 class="group__title">Image</h2>
+      <h2 class="group__title">Image or video</h2>
       <label class="drop" id="drop">
-        <input type="file" id="file" accept="image/*" hidden>
+        <input type="file" id="file" accept="image/*,video/*" hidden>
         <img class="drop__thumb" id="thumb" alt="" hidden>
-        <span class="drop__text" id="dropText">Drop an image, click to choose, or paste</span>
+        <video class="drop__thumb" id="thumbVideo" muted loop playsinline hidden></video>
+        <span class="drop__text" id="dropText">Drop an image or video, click to choose, or paste</span>
       </label>
       <button class="link" id="clearImage" type="button" hidden>Remove image</button>
+      <label class="check" id="soundRow" hidden><input type="checkbox" id="sound" checked> Keep sound</label>
+      <p class="note" id="note" hidden></p>
       <label class="field">
         <span>Brightness <output id="brightnessOut">100</output></span>
         <input type="range" id="brightness" min="40" max="160" value="100">
@@ -89,7 +92,7 @@ PROJECT
 
   <main class="stage">
     <div class="toolbar">
-      <span class="toolbar__hint">Drop an image anywhere. Drag to move, pinch or slide to zoom.</span>
+      <span class="toolbar__hint">Drop an image or video anywhere. Drag to move, pinch or slide to zoom.</span>
       <select id="res" aria-label="Resolution" title="Width of a 1080-wide format when exported">
         <option value="1080">1080 px · standard</option>
         <option value="1440">1440 px · Instagram max</option>
@@ -99,6 +102,9 @@ PROJECT
       <select id="fileType" aria-label="File type">
         <option value="jpeg">JPG</option>
         <option value="png">PNG</option>
+      </select>
+      <select id="videoType" aria-label="File type" disabled hidden>
+        <option>MP4</option>
       </select>
       <button class="btn" id="exportAll" type="button">Download all</button>
     </div>
