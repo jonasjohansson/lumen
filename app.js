@@ -5,13 +5,13 @@
 // Sizes current as of October 2026. Instagram's profile grid is 3:4 since 2025, so 1080×1440
 // shows uncropped in both feed and grid; 4:5 is still the most common feed size (Facebook too).
 const FORMATS = [
-  { id: "post34", name: "Instagram post 3:4", w: 1080, h: 1440 },
-  { id: "post45", name: "Feed post 4:5",      w: 1080, h: 1350 },
-  { id: "square", name: "Square 1:1",         w: 1080, h: 1080 },
-  { id: "story",  name: "Story / Reel 9:16",  w: 1080, h: 1920, safeTop: 250, safeBottom: 340 },
-  { id: "event",  name: "Facebook event",     w: 1920, h: 1005 },
-  { id: "link",   name: "Link preview",       w: 1200, h: 630 },
-  { id: "wide",   name: "Widescreen 16:9",    w: 1920, h: 1080 },
+  { id: "post34", name: "Post 3:4",     w: 1080, h: 1440 },   // Instagram feed and grid
+  { id: "post45", name: "Post 4:5",     w: 1080, h: 1350 },   // Instagram and Facebook feed
+  { id: "square", name: "Square",       w: 1080, h: 1080 },
+  { id: "story",  name: "Story 9:16",   w: 1080, h: 1920, safeTop: 250, safeBottom: 340 },   // story and reel
+  { id: "event",  name: "FB event",     w: 1920, h: 1005 },
+  { id: "link",   name: "Link preview", w: 1200, h: 630 },
+  { id: "wide",   name: "Wide 16:9",    w: 1920, h: 1080 },
 ];
 
 // Measured from the Lumen Project Instagram posts, in px at 1080 on the short side.
@@ -43,7 +43,7 @@ const DEFAULTS = {
 const $ = (id) => document.getElementById(id);
 const state = load();
 const views = {};          // per format: { fx, fy, zoom } — image point at frame centre, zoom ≥ 1
-const cards = {};          // per format: { el, frame, canvas, zoom }
+const cards = {};          // per format: { el, frame, canvas, size }
 let image = null;          // image: { kind, full, small, w, h, name, srcW }; video: { kind, el, file, w, h, srcW, duration, name }
 let processed = { key: "", small: null };
 let thumbUrl = null;
@@ -145,7 +145,6 @@ function stopVideo() {
 function mediaLoaded(url) {
   processed = { key: "", small: null };
   FORMATS.forEach((f) => (views[f.id] = { fx: 0.5, fy: 0.5, zoom: 1 }));
-  Object.values(cards).forEach((c) => (c.zoom.value = 100));
   if (thumbUrl && thumbUrl !== url) URL.revokeObjectURL(thumbUrl);
   thumbUrl = url;
   const video = image.kind === "video";
@@ -154,7 +153,7 @@ function mediaLoaded(url) {
   $("drop").classList.add("has-image");
   document.body.classList.add("has-image");
   $("dropText").textContent = video ? "Replace video" : "Replace image";
-  $("clearImage").hidden = false;
+  $("mediaRow").hidden = false;
   note("");
   syncMode();
   render();
@@ -170,7 +169,7 @@ function clearImage() {
   $("drop").classList.remove("has-image");
   document.body.classList.remove("has-image");
   $("dropText").textContent = "Drop an image or video, click to choose, or paste";
-  $("clearImage").hidden = true;
+  $("mediaRow").hidden = true;
   $("file").value = "";
   note("");
   syncMode();
@@ -383,34 +382,21 @@ function buildCards() {
   const stage = $("cards");
   const toggles = $("formatToggles");
   const ro = new ResizeObserver(render);
+  new ResizeObserver(layout).observe(stage);
 
   FORMATS.forEach((fmt) => {
     const el = tpl.content.firstElementChild.cloneNode(true);
-    const ar = fmt.w / fmt.h;
     el.style.setProperty("--ar", `${fmt.w} / ${fmt.h}`);
-    el.style.setProperty("--card-w", `${Math.round(Math.min(560, 430 * ar))}px`);
     el.querySelector(".card__name").textContent = fmt.name;
     const card = {
       el,
       frame: el.querySelector(".card__frame"),
       canvas: el.querySelector(".card__canvas"),
-      zoom: el.querySelector(".card__zoom"),
       size: el.querySelector(".card__size"),
     };
     cards[fmt.id] = card;
     stage.append(el);
     ro.observe(card.frame);
-
-    card.zoom.addEventListener("input", () => {
-      views[fmt.id].zoom = card.zoom.value / 100;
-      syncSizes();
-      render();
-    });
-    el.querySelector(".card__reset").addEventListener("click", () => {
-      views[fmt.id] = { fx: 0.5, fy: 0.5, zoom: 1 };
-      card.zoom.value = 100;
-      render();
-    });
     el.querySelector(".card__dl").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
@@ -428,7 +414,8 @@ function buildCards() {
 
     const label = document.createElement("label");
     label.className = "check";
-    label.innerHTML = `<input type="checkbox"> ${fmt.name} <span>${fmt.w}×${fmt.h}</span>`;
+    label.innerHTML = `<input type="checkbox"> ${fmt.name}`;
+    label.title = `${fmt.w}×${fmt.h}`;
     const box = label.querySelector("input");
     syncers.push(() => (box.checked = !!state.enabled[fmt.id]));
     box.addEventListener("change", () => {
@@ -447,7 +434,56 @@ function syncCards() {
   $("exportAll").textContent = n > 1 ? `Download all (${n})` : "Download";
   $("exportAll").disabled = !n;
   syncSizes();
+  layout();
   render();
+}
+
+// Place the chosen formats so all of them fit the stage at one shared height, the largest that fits. Every way of splitting them, in order, into rows is tried (at most 64 for 7 formats).
+const CARD_GAP = 28;   // between cards, both ways
+const CARD_BAR = 26;   // caption line under each preview, with its gap
+
+// Between two splits of the same size: fewer rows, then the earlier rows fuller (reads left to right).
+function fuller(a, b) {
+  if (a.length !== b.length) return a.length < b.length;
+  for (let i = 0; i < a.length; i++) if (a[i].length !== b[i].length) return a[i].length > b[i].length;
+  return false;
+}
+
+function layout() {
+  if (matchMedia("(max-width: 760px)").matches) return;   // narrow windows stack (style.css)
+  const box = $("cards");
+  const W = box.clientWidth, H = box.clientHeight;
+  const list = FORMATS.filter((f) => state.enabled[f.id]);
+  if (!list.length || !W || !H) return;
+  const ar = (f) => f.w / f.h;
+  let best = null;
+  for (let mask = 0; mask < 1 << (list.length - 1); mask++) {
+    const rows = [[list[0]]];
+    for (let i = 1; i < list.length; i++) {
+      if (mask & (1 << (i - 1))) rows.push([]);
+      rows[rows.length - 1].push(list[i]);
+    }
+    const byHeight = (H - (rows.length - 1) * CARD_GAP) / rows.length - CARD_BAR;
+    const byWidth = Math.min(...rows.map((row) => (W - (row.length - 1) * CARD_GAP) / row.reduce((s, f) => s + ar(f), 0)));
+    const h = Math.min(byHeight, byWidth);
+    if (h > 0 && (!best || h > best.h + 0.5 || (h > best.h - 0.5 && fuller(rows, best.rows)))) best = { h, rows };
+  }
+  if (!best) return;
+  const { h, rows } = best;
+  let y = 0;   // rows start top left, on the same edge as the hint above them
+  for (const row of rows) {
+    let x = 0;
+    for (const f of row) {
+      const c = cards[f.id];
+      const w = Math.floor(h * ar(f));
+      c.el.style.left = `${Math.round(x)}px`;
+      c.el.style.top = `${Math.round(y)}px`;
+      c.el.style.width = `${w}px`;
+      c.frame.style.height = `${Math.floor(h)}px`;
+      x += h * ar(f) + CARD_GAP;
+    }
+    y += h + CARD_BAR + CARD_GAP;
+  }
 }
 
 // Output size per card, flagged when the crop has fewer pixels than the export (upscaled = soft).
@@ -480,6 +516,7 @@ function syncMode() {
   $("fileType").hidden = video;
   $("videoType").hidden = !video;
   $("clearImage").textContent = video ? "Remove video" : "Remove image";
+  $("hint").textContent = image ? "Drag to move · scroll or pinch to zoom · double-click to reset" : "Drop an image or video anywhere";
   $("res").querySelector('option[value="3240"]').disabled = video;
   $("res").value = String(exportRes());
   syncSizes();
@@ -490,16 +527,16 @@ function syncSizes() {
   FORMATS.forEach((fmt) => {
     const o = outSize(fmt);
     let text = `${o.w}×${o.h}`;
-    if (image?.kind === "video") text += ` · MP4 ${clock(image.duration)}`;
+    if (image?.kind === "video") text += ` · ${clock(image.duration)}`;
     if (image) {
       const up = (coverScale(fmt) * views[fmt.id].zoom * k * image.w) / image.srcW;
-      if (up > 1.05) text += ` · ${image.kind} upscaled ${up.toFixed(1)}×`;
+      if (up > 1.05) text += ` · upscaled ${up.toFixed(1)}×`;
     }
     cards[fmt.id].size.textContent = text;
   });
 }
 
-// Drag to move the image, pinch (trackpad or two fingers) to zoom.
+// Drag to move the image; scroll, trackpad pinch or two fingers to zoom; double-click to reset.
 function attachGestures(fmt, card) {
   const pointers = new Map();
   let pinch = null;
@@ -507,7 +544,6 @@ function attachGestures(fmt, card) {
   const setZoom = (z) => {
     const v = views[fmt.id];
     v.zoom = clamp(z, 1, 4);
-    card.zoom.value = Math.round(v.zoom * 100);
     syncSizes();
     render();
   };
@@ -552,15 +588,17 @@ function attachGestures(fmt, card) {
   card.frame.addEventListener("pointerup", end);
   card.frame.addEventListener("pointercancel", end);
 
+  // The page does not scroll, so a plain scroll over a preview zooms it. Trackpad pinch arrives as ctrl+wheel.
   card.frame.addEventListener("wheel", (e) => {
-    if (!image || !e.ctrlKey) return;   // trackpad pinch arrives as ctrl+wheel; plain scroll stays page scroll
+    if (!image) return;
     e.preventDefault();
-    setZoom(views[fmt.id].zoom * Math.exp(-e.deltaY * 0.01));
+    const dy = clamp(e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY, -120, 120);
+    setZoom(views[fmt.id].zoom * Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.003)));
   }, { passive: false });
 
   card.frame.addEventListener("dblclick", () => {
     views[fmt.id] = { fx: 0.5, fy: 0.5, zoom: 1 };
-    card.zoom.value = 100;
+    syncSizes();
     render();
   });
 }
@@ -794,6 +832,8 @@ function bindControls() {
   $("clearImage").addEventListener("click", clearImage);
   $("exportAll").addEventListener("click", exportAll);
   $("resetAll").addEventListener("click", resetSettings);
+  $("openMore").addEventListener("click", () => showMore(true));
+  $("closeMore").addEventListener("click", () => showMore(false));
 
   // Drop anywhere on the page (the image goes to every format); paste from the clipboard.
   let depth = 0;
@@ -825,6 +865,12 @@ function bindControls() {
     const file = [...(e.clipboardData?.files || [])].find(isMediaFile);
     if (file) loadFile(file);
   });
+}
+
+// The finer settings sit in a second view of the panel, so the main one fits without scrolling.
+function showMore(on) {
+  $("mainView").hidden = on;
+  $("moreView").hidden = !on;
 }
 
 function syncCase() {

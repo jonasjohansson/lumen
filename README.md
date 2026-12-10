@@ -14,8 +14,12 @@ browser: nothing is uploaded anywhere.
 - Export resolution: 1080 (standard), 1440 (Instagram's maximum upload width, the default;
   also wider than an iPhone Pro Max screen), 2160 or 3240. A card says when the photo is
   smaller than the export and has to be upscaled.
+- Desktop tool, made to fit one window with no scrollbars: the panel holds the image or video,
+  the two texts, colour, formats and Download; type, image and export settings sit behind
+  "More settings". The chosen formats are laid out at one shared height, as large as the window
+  allows (`layout()` in app.js).
 - Drop an image or a video anywhere, including onto a preview; each format has its own crop:
-  drag to move, pinch or the zoom slider to zoom, double-click to reset.
+  drag to move, scroll or pinch to zoom, double-click to reset.
 - **Video** (MP4, MOV, WebM): the clip plays muted in the previews; Download makes one MP4 per
   format (H.264, the clip's own frame rate and full length, zipped when there are several).
   "Keep sound" (on by default) carries the clip's audio as AAC, copied when it already is AAC;
