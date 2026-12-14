@@ -21,10 +21,15 @@ browser: nothing is uploaded anywhere.
 - Drop an image or a video anywhere, including onto a preview; each format has its own crop:
   drag to move, scroll or pinch to zoom, double-click to reset.
 - **Video** (MP4, MOV, WebM): the clip plays muted in the previews; Download makes one MP4 per
-  format (H.264, the clip's own frame rate and full length, zipped when there are several).
-  "Keep sound" (on by default) carries the clip's audio as AAC, copied when it already is AAC;
-  untick it for a silent MP4. Phone clips are turned upright. Exports go up to 2160 px wide
-  (3240 is for images only), with even dimensions, so the Facebook event is 1920×1006 at 1080.
+  format (H.264, full length, zipped when there are several). Every MP4 stays inside Meta's
+  Instagram video spec, so each format uploads as a post, story or reel: at most 1920 px wide
+  (video exports stop at the 1440 setting, 2160 and 3240 are for images; FB event and Wide 16:9
+  cap at 1920), a constant frame rate at the clip's own rate within 23–60 fps (slow motion is
+  halved, a slow clip doubled), a bitrate around 4 to 11 Mbps (under the 25 Mbps limit), no
+  edit lists, moov at the front. "Keep sound" (on by default) re-encodes the audio as AAC,
+  48 kHz stereo at 128 kbps; it starts 44 ms late in Chrome on a Mac (the AAC encoder's
+  priming, kept off an edit list). Untick it for a silent MP4. A clip under 3 seconds or over 60 gets a note.
+  Phone clips are turned upright. Dimensions are even, so the Facebook event is 1920×1006.
   The conversion uses [Mediabunny](https://mediabunny.dev) over WebCodecs, loaded from jsDelivr on
   the first video export; it needs a current Chrome, Edge, Safari or Firefox. Brightness and
   contrast apply to the video too.

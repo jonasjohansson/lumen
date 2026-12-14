@@ -21,8 +21,12 @@ const MAX_SOURCE = 6000;   // longest side kept for export (3× story is 3240×5
 const MAX_PREVIEW = 1600;  // longest side used for the live previews
 const STORE_KEY = "lumen-studio-v2";
 // Video export: Mediabunny reads the clip and writes H.264 MP4 through WebCodecs; loaded on first use.
+// Every MP4 stays inside Meta's Instagram video spec (Reel and Story specifications, checked December 2026):
+// at most 1920 px wide, 23–60 fps, at most 25 Mbps, AAC at most 48 kHz in 1 or 2 channels, no edit lists.
 const MEDIABUNNY = "https://cdn.jsdelivr.net/npm/mediabunny@1.66.6/+esm";
-const MAX_VIDEO_RES = 2160;   // 3240 would make a 3240×5760 story, past what H.264 encoders accept
+const MAX_VIDEO_RES = 1440;     // 2160 would make a 1080-wide format 2160 px wide; 1440 keeps every ratio exact
+const MAX_VIDEO_WIDTH = 1920;   // Instagram's limit, which caps the formats wider than 1080 (FB event, Wide 16:9)
+const COMMON_RATES = [24000 / 1001, 24, 25, 30000 / 1001, 30, 48, 50, 60000 / 1001, 60];
 
 const DEFAULTS = {
   top: "LUMEN\nPROJECT\n//",
@@ -131,6 +135,8 @@ async function loadVideo(file) {
   $("thumbVideo").replaceWith(v);
   image = { kind: "video", el: v, file, w: v.videoWidth, h: v.videoHeight, srcW: v.videoWidth, duration: v.duration, name: file.name };
   mediaLoaded(url);
+  if (v.duration < 3) note("Instagram takes videos from 3 seconds; this one is shorter.");
+  else if (v.duration > 60) note("Over 60 seconds: too long for one Instagram story, fine as a reel or post.");
   v.play().catch(() => {});
   watchVideo();
 }
@@ -495,11 +501,12 @@ function exportScale() {
   return exportRes() / 1080;
 }
 
-// H.264 needs even dimensions (the Facebook event is 1005 high).
+// H.264 needs even dimensions (the Facebook event is 1005 high); a video is at most 1920 px wide.
 function outSize(fmt) {
-  const k = exportScale();
-  if (image?.kind === "video") return { w: 2 * Math.round((fmt.w * k) / 2), h: 2 * Math.round((fmt.h * k) / 2), k };
-  return { w: Math.round(fmt.w * k), h: Math.round(fmt.h * k), k };
+  let k = exportScale();
+  if (image?.kind !== "video") return { w: Math.round(fmt.w * k), h: Math.round(fmt.h * k), k };
+  k = Math.min(k, MAX_VIDEO_WIDTH / fmt.w);
+  return { w: 2 * Math.round((fmt.w * k) / 2), h: 2 * Math.round((fmt.h * k) / 2), k };
 }
 
 function clock(seconds) {
@@ -517,19 +524,18 @@ function syncMode() {
   $("videoType").hidden = !video;
   $("clearImage").textContent = video ? "Remove video" : "Remove image";
   $("hint").textContent = image ? "Drag to move · scroll or pinch to zoom · double-click to reset" : "Drop an image or video anywhere";
-  $("res").querySelector('option[value="3240"]').disabled = video;
+  $("res").querySelectorAll("option").forEach((o) => (o.disabled = video && +o.value > MAX_VIDEO_RES));
   $("res").value = String(exportRes());
   syncSizes();
 }
 
 function syncSizes() {
-  const k = exportScale();
   FORMATS.forEach((fmt) => {
     const o = outSize(fmt);
     let text = `${o.w}×${o.h}`;
     if (image?.kind === "video") text += ` · ${clock(image.duration)}`;
     if (image) {
-      const up = (coverScale(fmt) * views[fmt.id].zoom * k * image.w) / image.srcW;
+      const up = (coverScale(fmt) * views[fmt.id].zoom * o.k * image.w) / image.srcW;
       if (up > 1.05) text += ` · upscaled ${up.toFixed(1)}×`;
     }
     cards[fmt.id].size.textContent = text;
@@ -631,8 +637,17 @@ async function exportBlob(fmt, onProgress) {
 
 let mediabunny = null;
 
+// Instagram takes 23–60 fps: a slow-motion rate is halved, a slow one doubled, then set to the nearest common rate.
+function outputFrameRate(rate) {
+  let r = rate > 0 && Number.isFinite(rate) ? rate : 30;
+  while (r > 60.5) r /= 2;
+  while (r < 23) r *= 2;
+  return COMMON_RATES.reduce((a, b) => (Math.abs(b - r) < Math.abs(a - r) ? b : a));
+}
+
 // Decode the clip, paint every frame through draw() at the format's size, encode H.264 MP4.
-// The sound is copied when it is already AAC, re-encoded to AAC otherwise, or left out.
+// Video: constant frame rate, bitrate-controlled (QUALITY_HIGH's fixed quantizer gave a phone clip 21 to 47 Mbps).
+// Sound: always re-encoded to AAC, 48 kHz stereo at 128 kbps, so any source lands inside the spec.
 async function exportVideo(fmt, onProgress) {
   if (!("VideoEncoder" in window)) throw new Error("Video export needs a recent Chrome, Edge, Safari or Firefox.");
   mediabunny ||= import(MEDIABUNNY).catch(() => {
@@ -649,12 +664,15 @@ async function exportVideo(fmt, onProgress) {
   const ctx = c.getContext("2d", { willReadFrequently: !CANVAS_FILTER });
   const input = new M.Input({ formats: M.ALL_FORMATS, source: new M.BlobSource(media.file) });
   const output = new M.Output({ format: new M.Mp4OutputFormat({ fastStart: "in-memory" }), target: new M.BufferTarget() });
+  const track = await input.getPrimaryVideoTrack();
+  const rate = track ? (await track.computePacketStats(240)).averagePacketRate : 30;
   const conversion = await M.Conversion.init({
     input,
     output,
     video: {
       codec: "avc",
-      quality: M.QUALITY_HIGH,
+      quality: new M.Quality({ quality: "high", preferBitrate: true }),
+      frameRate: outputFrameRate(rate),
       forceTranscode: true,
       allowTransformationMetadata: false,   // frames arrive upright (phone clips), so the crop matches the preview
       processedWidth: o.w,
@@ -666,7 +684,9 @@ async function exportVideo(fmt, onProgress) {
         return c;
       },
     },
-    audio: state.sound ? { codec: "aac" } : { discard: true },
+    audio: state.sound
+      ? { codec: "aac", forceTranscode: true, numberOfChannels: 2, sampleRate: 48000, quality: new M.Quality({ bitrate: 128000 }) }
+      : { discard: true },
   });
   const used = (type) => conversion.utilizedTracks.some((t) => t.type === type);
   const lost = conversion.discardedTracks.filter((d) => d.reason !== "discarded_by_user");
@@ -677,7 +697,34 @@ async function exportVideo(fmt, onProgress) {
   if (!used("audio") && lost.some((d) => d.track.type === "audio")) note("The sound was left out: this browser can't encode it as AAC. Chrome can.");
   conversion.onProgress = (p) => onProgress?.(p);
   await conversion.execute();
-  return new Blob([output.target.buffer], { type: "video/mp4" });
+  const bytes = new Uint8Array(output.target.buffer);
+  dropEditLists(bytes);
+  return new Blob([bytes], { type: "video/mp4" });
+}
+
+// Instagram takes no edit lists. Mediabunny writes one for a track that doesn't start at 0, which the AAC
+// encoder's priming always causes (2112 samples, 44 ms, in Chrome on a Mac). Renaming each trak's edts box to
+// free keeps every size and offset valid; the sound then starts those 44 ms late, inside lip-sync tolerance.
+function dropEditLists(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const walk = (start, end) => {
+    for (let at = start; at + 8 <= end; ) {
+      let size = view.getUint32(at);
+      let header = 8;
+      if (size === 1) {
+        size = Number(view.getBigUint64(at + 8));
+        header = 16;
+      } else if (size === 0) {
+        size = end - at;
+      }
+      if (size < header || at + size > end) return;
+      const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
+      if (type === "edts") bytes.set([0x66, 0x72, 0x65, 0x65], at + 4);   // "free"
+      else if (type === "moov" || type === "trak") walk(at + header, at + size);
+      at += size;
+    }
+  };
+  walk(0, bytes.length);
 }
 
 function slug(text) {
